@@ -28,12 +28,15 @@ The base deployment locally carries a **chromium native sidecar** for browser au
 (headless-shell, CDP on 9222), declared as `initContainers` + `restartPolicy: Always` so it starts
 before the gateway, auto-restarts on crash, and terminates last (K8s native sidecar pattern, GA in
 1.33; sidecars support all three probes). The Chrome profile persists on the data PVC
-(`--user-data-dir=/.chrome` = subPath `chromium-profile/` of `freechat-openclaw`, pre-created by
-`init-config` as uid 1000 because fsGroup does not apply to auto-created subPath dirs), so site
-logins survive pod restarts; browser caches stay on the ephemeral `/tmp` emptyDir
-(`--disk-cache-dir`). Note: the image entrypoint pins headless-shell to `:9223` behind a socat
-bridge on `:9222` -- extra browser flags go via `args:` (appended through run.sh's `$@`); never
-override `--remote-debugging-port`. The overlay adds (on top of the official base): the
+(`--user-data-dir=/home/node/.openclaw/chromium-profile` = subPath `chromium-profile/` of
+`freechat-openclaw`, pre-created by `init-config` as uid 1000; the mount uses `subPath` so chromium
+stays confined to its own profile dir), so site logins survive pod restarts; browser caches stay on
+the ephemeral `/tmp` emptyDir (`--disk-cache-dir`). Note: the image entrypoint pins headless-shell to
+`:9223` behind a socat bridge on `:9222` -- extra browser flags go via `args:` (appended through
+run.sh's `$@`); never override `--remote-debugging-port`. Two init containers run before it:
+`fix-filesystem-permissions` (root) creates the on-PVC directory layout and chowns everything to
+1000:1000, then `init-config` (uid 1000) seeds `openclaw.json`/`AGENTS.md` from the ConfigMap. The
+overlay adds (on top of the official base): the
 voice port 3334 + `/voice` ingress, `envFrom` the `openclaw-secrets` Secret, and reuses the existing
 data PVC `freechat-openclaw` (claimName patched in `deployment-patch.yaml`). The privileged
 `init-permissions` container was dropped in favor of `fsGroup: 1000` per official hardening. Gateway

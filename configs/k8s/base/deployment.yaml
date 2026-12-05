@@ -22,12 +22,25 @@ spec:
         seccompProfile:
           type: RuntimeDefault
       initContainers:
-        - name: fix-tmp-permissions
+        - name: fix-filesystem-permissions
           image: busybox:1.37
-          command: 
+          # Establishes the on-PVC directory layout, their ownership and
+          # permissions, plus the /tmp mode. Runs as root so it can chown.
+          #  - Every dir created here is chown'ed to 1000:1000, so the uid-1000
+          #    init-config/gateway containers own them outright.
+          #  - .openclaw.update-captures (a subPath mount) is deliberately NOT
+          #    created here: the kubelet auto-creates a missing subPath dir as
+          #    root:1000 mode 2770 (verified on this cluster, k8s v1.36.5 --
+          #    fsGroup applies to the group), which uid 1000 can already write to.
+          command:
             - sh
             - -c
-            - 'chmod 1777 /tmp'
+            - |
+              chmod 1777 /tmp \
+              && mkdir -p /home/node/.openclaw/tmp /home/node/.openclaw/state /home/node/.openclaw/client /home/node/.openclaw/control \
+              && chown 1000:1000 /home/node/.openclaw/tmp /home/node/.openclaw/state /home/node/.openclaw/client /home/node/.openclaw/control \
+              && chmod 755 /home/node/.openclaw/tmp \
+              && chmod 700 /home/node/.openclaw /home/node/.openclaw/state /home/node/.openclaw/client /home/node/.openclaw/control
           securityContext:
             runAsUser: 0
           resources:
@@ -40,25 +53,23 @@ spec:
           volumeMounts:
             - name: tmp-volume
               mountPath: /tmp
+            - name: openclaw-home
+              mountPath: /home/node/.openclaw
         - name: init-config
           image: busybox:1.37
           imagePullPolicy: IfNotPresent
-          # LOCAL CUSTOMIZATION: also pre-create chromium-profile/ for the
-          # chromium sidecar's subPath mount. kubelet auto-creates missing
-          # subPath dirs as root:root and fsGroup does NOT apply to them;
-          # this init runs as uid 1000, so the dir ends up writable by the
-          # sidecar.
+          # Seeds content from the ConfigMap. Directory layout, ownership and
+          # permissions are handled by fix-filesystem-permissions above; this
+          # container only creates the two dirs it seeds into (workspace/,
+          # chromium-profile/). It runs as uid 1000, so those dirs end up
+          # writable by the uid-1000 gateway and chromium sidecar.
           command:
             - sh
             - -c
             - |
               mkdir -p /home/node/.openclaw/workspace /home/node/.openclaw/chromium-profile \
               && cp /config/openclaw.json /home/node/.openclaw/openclaw.json \
-              && if [ ! -f /home/node/.openclaw/workspace/AGENTS.md ]; then cp /config/AGENTS.md /home/node/.openclaw/workspace/AGENTS.md; fi \
-              && mkdir -p /home/node/.openclaw/tmp \
-              && chmod 755 /home/node/.openclaw.update-captures /home/node/.cache /home/node/.openclaw/tmp \
-              && chmod 700 /home/node/.openclaw /home/node/.openclaw/state /home/node/.openclaw/client /home/node/.openclaw/control /home/node/.cache/openclaw/sqlite-* \
-              && chmod 600 /home/node/.openclaw/state/openclaw.sqlite* /home/node/.openclaw/client/credentials.sqlite* /home/node/.openclaw/control/services.sqlite*
+              && if [ ! -f /home/node/.openclaw/workspace/AGENTS.md ]; then cp /config/AGENTS.md /home/node/.openclaw/workspace/AGENTS.md; fi
           securityContext:
             runAsUser: 1000
             runAsGroup: 1000
@@ -72,10 +83,18 @@ spec:
           volumeMounts:
             - name: openclaw-home
               mountPath: /home/node/.openclaw
-            - name: openclaw-home
-              mountPath: /home/node/.cache
+            # subPath keeps this a DISTINCT dir on the same PVC instead of an
+            # alias of the PVC root (which is what /home/node/.openclaw is).
+            # Without it both mountPaths resolve to the identical directory.
+            # Known side effect: the PVC root is mounted at /home/node/.openclaw,
+            # so this dir is unavoidably also visible there as
+            # ~/.openclaw/.openclaw.update-captures. Nothing uses that path --
+            # OpenClaw only cares about the sibling /home/node/.openclaw.update-captures.
+            # Making them true siblings on the PVC would require mounting the
+            # home via subPath too, and migrating the existing PVC data.
             - name: openclaw-home
               mountPath: /home/node/.openclaw.update-captures
+              subPath: .openclaw.update-captures
             - name: config
               mountPath: /config
         # LOCAL CUSTOMIZATION: chromium as a NATIVE sidecar (moved here from the
@@ -83,18 +102,19 @@ spec:
         # is the K8s native sidecar pattern (beta since 1.29, GA in 1.33): it starts
         # before the main `gateway` container, auto-restarts on crash, and is
         # terminated last. Sidecars support startup/liveness/readiness probes.
-        # It runs after fix-tmp-permissions because it writes to /tmp
+        # It runs after fix-filesystem-permissions because it writes to /tmp
         # (XDG_CACHE_HOME=/tmp on a read-only root FS), and after init-config
-        # because its profile dir (subPath chromium-profile of the
-        # openclaw-home PVC) is pre-created there as uid 1000.
+        # because its profile dir (chromium-profile/ on the openclaw-home PVC)
+        # is pre-created there as uid 1000.
         # Profile persistence: `args:` are appended by the image entrypoint --
         # /headless-shell/run.sh passes "$@" to headless-shell AFTER its own
         # hardcoded flags. Do NOT add --remote-debugging-port here: run.sh pins
         # headless-shell to :9223 and bridges :9222 via socat; a second port
         # flag would override :9223 (last-wins) and collide with socat on :9222.
-        # --user-data-dir=/.chrome (PVC subPath) keeps login state (Cookies,
-        # Login Data) across pod restarts; --disk-cache-dir keeps the churny
-        # browser caches on the ephemeral /tmp emptyDir instead of the PVC.
+        # --user-data-dir=/home/node/.openclaw/chromium-profile (PVC subPath
+        # chromium-profile) keeps login state (Cookies, Login Data) across pod
+        # restarts; --disk-cache-dir keeps the churny browser caches on the
+        # ephemeral /tmp emptyDir instead of the PVC.
         # NOTE: sync-base.sh overwrites this file with the upstream copy --
         # re-apply this block after syncing (the script prints a warning).
         - name: chromium
@@ -102,7 +122,7 @@ spec:
           imagePullPolicy: IfNotPresent
           restartPolicy: Always
           args:
-            - --user-data-dir=/.chrome
+            - --user-data-dir=/home/node/.openclaw/chromium-profile
             - --profile-directory=Default
             - --no-first-run
             - --no-default-browser-check
@@ -157,8 +177,12 @@ spec:
           volumeMounts:
             - name: tmp-volume
               mountPath: /tmp
+            # Required by --user-data-dir above: this container has a read-only
+            # root FS, so the profile dir must live on a writable volume.
+            # subPath (not the PVC root) keeps chromium confined to its own
+            # profile dir instead of exposing all of ~/.openclaw to it.
             - name: openclaw-home
-              mountPath: /.chrome
+              mountPath: /home/node/.openclaw/chromium-profile
               subPath: chromium-profile
       containers:
         - name: gateway
@@ -180,6 +204,8 @@ spec:
               value: /home/node/.openclaw
             - name: NODE_ENV
               value: production
+            - name: XDG_CACHE_HOME
+              value: /tmp
             - name: OPENCLAW_GATEWAY_TOKEN
               valueFrom:
                 secretKeyRef:
@@ -231,10 +257,10 @@ spec:
           volumeMounts:
             - name: openclaw-home
               mountPath: /home/node/.openclaw
-            - name: openclaw-home
-              mountPath: /home/node/.cache
+            # Distinct dir on the same PVC -- see the note in init-config.
             - name: openclaw-home
               mountPath: /home/node/.openclaw.update-captures
+              subPath: .openclaw.update-captures
             - name: tmp-volume
               mountPath: /tmp
             - name: config
