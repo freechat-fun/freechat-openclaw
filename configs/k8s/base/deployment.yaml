@@ -97,6 +97,64 @@ spec:
               subPath: .openclaw.update-captures
             - name: config
               mountPath: /config
+        # LOCAL CUSTOMIZATION: migrate the config BEFORE the gateway starts.
+        # OpenClaw normalizes/migrates openclaw.json on startup and persists the
+        # result (meta.migrations.*, talk.realtime.*, wizard.*, ...). Since the
+        # 2026.12.3 config-guard refuses to start when the resolved config
+        # changes mid-startup, and init-config re-seeds the raw ConfigMap copy
+        # on every pod start, that migration would otherwise run during gateway
+        # startup and trip the guard -> CrashLoopBackOff. Running `doctor --fix`
+        # here applies and persists the migration first, so the gateway reads an
+        # already-stable config.
+        # envFrom mirrors the gateway so `${ENV}` placeholders resolve to the
+        # same values here as they will at runtime.
+        # NOTE: this fails the pod if doctor --fix exits non-zero. That is
+        # deliberate -- a half-applied migration is worse than a visible
+        # failure. Diagnose with:
+        #   kubectl logs <pod> -c migrate-config
+        - name: migrate-config
+          image: ghcr.io/openclaw/openclaw:slim
+          imagePullPolicy: IfNotPresent
+          command:
+            - openclaw
+            - doctor
+            - --fix
+          env:
+            - name: HOME
+              value: /home/node
+            - name: OPENCLAW_CONFIG_DIR
+              value: /home/node/.openclaw
+            - name: NODE_ENV
+              value: production
+            - name: XDG_CACHE_HOME
+              value: /tmp
+          envFrom:
+            - secretRef:
+                name: openclaw-secrets
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1000
+            runAsGroup: 1000
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          # `doctor --fix` loads the full plugin registry (86 plugins) and runs a
+          # complete health inspection, so it needs real headroom: it was
+          # OOMKilled (exit 137) with a 1Gi limit.
+          resources:
+            requests:
+              memory: 512Mi
+              cpu: 100m
+            limits:
+              memory: 2Gi
+              cpu: "1"
+          volumeMounts:
+            - name: openclaw-home
+              mountPath: /home/node/.openclaw
+            - name: tmp-volume
+              mountPath: /tmp
         # LOCAL CUSTOMIZATION: chromium as a NATIVE sidecar (moved here from the
         # overlay's deployment-patch.yaml). `initContainers` + `restartPolicy: Always`
         # is the K8s native sidecar pattern (beta since 1.29, GA in 1.33): it starts

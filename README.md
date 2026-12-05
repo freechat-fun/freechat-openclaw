@@ -33,9 +33,14 @@ before the gateway, auto-restarts on crash, and terminates last (K8s native side
 stays confined to its own profile dir), so site logins survive pod restarts; browser caches stay on
 the ephemeral `/tmp` emptyDir (`--disk-cache-dir`). Note: the image entrypoint pins headless-shell to
 `:9223` behind a socat bridge on `:9222` -- extra browser flags go via `args:` (appended through
-run.sh's `$@`); never override `--remote-debugging-port`. Two init containers run before it:
+run.sh's `$@`); never override `--remote-debugging-port`. Three init containers run before it:
 `fix-filesystem-permissions` (root) creates the on-PVC directory layout and chowns everything to
-1000:1000, then `init-config` (uid 1000) seeds `openclaw.json`/`AGENTS.md` from the ConfigMap. The
+1000:1000; `init-config` (uid 1000) seeds `openclaw.json`/`AGENTS.md` from the ConfigMap; then
+`migrate-config` runs `openclaw doctor --fix` so OpenClaw's config migrations are applied and
+persisted *before* the gateway starts. Without it the migrations would run during gateway startup
+and trip the config-guard ("resolved config values changed during startup"), crash-looping the
+gateway. `doctor --fix` loads the whole plugin registry, so that container needs a 2Gi memory
+limit -- it is OOMKilled at 1Gi. The
 overlay adds (on top of the official base): the
 voice port 3334 + `/voice` ingress, `envFrom` the `openclaw-secrets` Secret, and reuses the existing
 data PVC `freechat-openclaw` (claimName patched in `deployment-patch.yaml`). The privileged
