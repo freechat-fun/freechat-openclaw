@@ -24,16 +24,27 @@ configs/k8s/
 scripts/                        # install/upgrade/render/uninstall/restart + pod helpers + sync-base
 ```
 
-The base deployment locally carries a **chromium native sidecar** for browser automation
-(headless-shell, CDP on 9222), declared as `initContainers` + `restartPolicy: Always` so it starts
-before the gateway, auto-restarts on crash, and terminates last (K8s native sidecar pattern, GA in
-1.33; sidecars support all three probes). The Chrome profile persists on the data PVC
+The base deployment locally carries a **Chrome native sidecar** for browser automation, declared as
+`initContainers` + `restartPolicy: Always` so it starts before the gateway, auto-restarts on crash,
+and terminates last (K8s native sidecar pattern, GA in 1.33; sidecars support all three probes). It
+runs **headed** Google Chrome stable on a virtual display: the image
+(`selenium/standalone-chrome`, real Google Chrome + Xvfb) is launched with its entrypoint replaced by
+a bare `google-chrome` under `Xvfb`, exposing CDP on `127.0.0.1:9222`. OpenClaw attaches to that
+endpoint (`browser.profiles.default.cdpUrl` with `attachOnly: true`), so the sidecar -- not
+`browser.headless` -- decides headed vs headless. The Chrome profile persists on the data PVC
 (`--user-data-dir=/home/node/.openclaw/chromium-profile` = subPath `chromium-profile/` of
-`freechat-openclaw`, pre-created by `init-config` as uid 1000; the mount uses `subPath` so chromium
-stays confined to its own profile dir), so site logins survive pod restarts; browser caches stay on
-the ephemeral `/tmp` emptyDir (`--disk-cache-dir`). Note: the image entrypoint pins headless-shell to
-`:9223` behind a socat bridge on `:9222` -- extra browser flags go via `args:` (appended through
-run.sh's `$@`); never override `--remote-debugging-port`. Three init containers run before it:
+`freechat-openclaw`, pre-created by `init-config` as uid 1000; the mount uses `subPath` so chrome
+stays confined to its own profile dir), so site logins survive pod restarts. `$HOME` is pointed at an
+ephemeral `/tmp` dir instead: Chrome only writes regenerable caches there (~3MB of fontconfig/mesa
+data), and it *must* be writable because a read-only `$HOME` makes crashpad die at startup with
+`chrome_crashpad_handler: --database is required`. Browser caches also stay on the ephemeral `/tmp`
+emptyDir (`--disk-cache-dir`). Three details worth knowing when editing this container:
+`--disable-dev-shm-usage` is required (a container's `/dev/shm` is only 64MB, otherwise tabs crash
+with "Aw, Snap"); `--no-sandbox` is deliberately **not** used, since Chrome's sandbox works under
+this securityContext; and the probes are `exec`+`wget` against `127.0.0.1` rather than `httpGet`,
+because Chrome binds CDP to loopback only while a kubelet httpGet probe targets the pod IP -- an
+httpGet probe here fails 18 times and the sidecar is killed after 90s even though Chrome is healthy.
+Three init containers run before it:
 `fix-filesystem-permissions` (root) creates the on-PVC directory layout and chowns everything to
 1000:1000; `init-config` (uid 1000) seeds `openclaw.json`/`AGENTS.md` from the ConfigMap; then
 `migrate-config` runs `openclaw doctor --fix` so OpenClaw's config migrations are applied and
@@ -45,7 +56,7 @@ overlay adds (on top of the official base): the
 voice port 3334 + `/voice` ingress, `envFrom` the `openclaw-secrets` Secret, and reuses the existing
 data PVC `freechat-openclaw` (claimName patched in `deployment-patch.yaml`). The privileged
 `init-permissions` container was dropped in favor of `fsGroup: 1000` per official hardening. Gateway
-and chromium image tags come from `deploy.env` (`OPENCLAW_IMAGE` / `CHROMIUM_IMAGE`) via a Kustomize
+and chrome image tags come from `deploy.env` (`OPENCLAW_IMAGE` / `CHROMIUM_IMAGE`) via a Kustomize
 `images:` transformer, so version bumps don't touch tracked manifests.
 
 ### Data preservation

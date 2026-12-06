@@ -160,60 +160,87 @@ spec:
         # is the K8s native sidecar pattern (beta since 1.29, GA in 1.33): it starts
         # before the main `gateway` container, auto-restarts on crash, and is
         # terminated last. Sidecars support startup/liveness/readiness probes.
-        # It runs after fix-filesystem-permissions because it writes to /tmp
-        # (XDG_CACHE_HOME=/tmp on a read-only root FS), and after init-config
-        # because its profile dir (chromium-profile/ on the openclaw-home PVC)
-        # is pre-created there as uid 1000.
-        # Profile persistence: `args:` are appended by the image entrypoint --
-        # /headless-shell/run.sh passes "$@" to headless-shell AFTER its own
-        # hardcoded flags. Do NOT add --remote-debugging-port here: run.sh pins
-        # headless-shell to :9223 and bridges :9222 via socat; a second port
-        # flag would override :9223 (last-wins) and collide with socat on :9222.
-        # --user-data-dir=/home/node/.openclaw/chromium-profile (PVC subPath
-        # chromium-profile) keeps login state (Cookies, Login Data) across pod
-        # restarts; --disk-cache-dir keeps the churny browser caches on the
-        # ephemeral /tmp emptyDir instead of the PVC.
+        # It runs after fix-filesystem-permissions because it writes to /tmp,
+        # and after init-config because its profile dir (chromium-profile/ on the
+        # openclaw-home PVC) is pre-created there as uid 1000.
+        # Chrome listens directly on :9222 -- the previous chromedp/headless-shell
+        # image pinned headless-shell to :9223 behind a socat bridge on :9222;
+        # that indirection is gone now that we launch Chrome ourselves.
         # NOTE: sync-base.sh overwrites this file with the upstream copy --
         # re-apply this block after syncing (the script prints a warning).
         - name: chromium
-          image: chromedp/headless-shell:151.0.7922.109
+          image: selenium/standalone-chrome:158.0
           imagePullPolicy: IfNotPresent
           restartPolicy: Always
-          args:
-            - --user-data-dir=/home/node/.openclaw/chromium-profile
-            - --profile-directory=Default
-            - --no-first-run
-            - --no-default-browser-check
-            - --disk-cache-dir=/tmp/chrome-cache
-            - --disable-blink-features=AutomationControlled
-            - "--remote-allow-origins=*"
+          # HEADED Google Chrome stable on a virtual display. OpenClaw attaches
+          # over CDP (browser.profiles.default.cdpUrl + attachOnly), so this
+          # container decides how Chrome runs -- OpenClaw's browser.headless
+          # does not apply here.
+          # The image's own entrypoint starts a Selenium node; overriding the
+          # command replaces it with a bare Chrome, which is what CDP attach
+          # needs.google-chrome lives at a fixed path (unlike playwright's
+          # version-pinned /ms-playwright/chromium-<rev>/... layout).
+          #  - HOME must be writable: with a read-only root FS, crashpad cannot
+          #    find its database and Chrome dies immediately with
+          #    "chrome_crashpad_handler: --database is required". Only caches are
+          #    written there (~3MB, regenerable), so an ephemeral dir is enough.
+          #  - DISPLAY + Xvfb are required for headed mode.
+          #  - --disable-dev-shm-usage because a container's /dev/shm is only
+          #    64MB; without it tabs crash with "Aw, Snap".
+          #  - --no-sandbox is deliberately NOT used: Chrome's sandbox works
+          #    under this securityContext (verified), so keep it enabled.
+          #  - --disk-cache-dir keeps the churny browser cache on the ephemeral
+          #    /tmp instead of the PVC.
+          command:
+            - /bin/sh
+            - -c
+            - |
+              mkdir -p /tmp/home /tmp/chrome-cache
+              export HOME=/tmp/home
+              export DISPLAY=:99
+              Xvfb :99 -screen 0 1280x1024x24 -nolisten tcp &
+              sleep 3
+              exec google-chrome \
+                --remote-debugging-port=9222 \
+                --user-data-dir=/home/node/.openclaw/chromium-profile \
+                --profile-directory=Default \
+                --disk-cache-dir=/tmp/chrome-cache \
+                --no-first-run \
+                --no-default-browser-check \
+                --disable-dev-shm-usage \
+                --disable-blink-features=AutomationControlled \
+                --remote-allow-origins=* \
+                about:blank
           ports:
             - name: cdp
               containerPort: 9222
               protocol: TCP
           env:
-            - name: XDG_CACHE_HOME
-              value: /tmp
+            - name: DISPLAY
+              value: ":99"
+          # Probes are exec+wget against 127.0.0.1, NOT httpGet: Chrome binds the
+          # DevTools port to loopback only, while a kubelet httpGet probe targets
+          # the pod IP and would be refused (that loopback binding is deliberate
+          # -- it keeps CDP unreachable from outside the pod, matching OpenClaw's
+          # attach-only cdpUrl of http://127.0.0.1:9222). The old
+          # chromedp/headless-shell image got away with httpGet only because its
+          # entrypoint bridged 0.0.0.0:9222 with socat.
           startupProbe:
-            httpGet:
-              path: /json/version
-              port: 9222
-            initialDelaySeconds: 5
+            exec:
+              command: ["wget", "-qO", "/dev/null", "http://127.0.0.1:9222/json/version"]
             periodSeconds: 5
             timeoutSeconds: 5
-            failureThreshold: 12
+            failureThreshold: 18
           livenessProbe:
-            httpGet:
-              path: /json/version
-              port: 9222
+            exec:
+              command: ["wget", "-qO", "/dev/null", "http://127.0.0.1:9222/json/version"]
             initialDelaySeconds: 10
             periodSeconds: 30
             timeoutSeconds: 5
             failureThreshold: 6
           readinessProbe:
-            httpGet:
-              path: /json/version
-              port: 9222
+            exec:
+              command: ["wget", "-qO", "/dev/null", "http://127.0.0.1:9222/json/version"]
             initialDelaySeconds: 5
             periodSeconds: 10
           resources:

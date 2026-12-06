@@ -61,7 +61,7 @@ NAMESPACE="${OPENCLAW_NAMESPACE}"
 # apply/render time via the kustomize `images:` transformer (see prepare_overlay),
 # which matches by image NAME wherever it is defined (base or overlay).
 OPENCLAW_IMAGE="${OPENCLAW_IMAGE:-ghcr.io/openclaw/openclaw:2026.6.9}"
-CHROMIUM_IMAGE="${CHROMIUM_IMAGE:-chromedp/headless-shell:148.0.7778.97}"
+CHROMIUM_IMAGE="${CHROMIUM_IMAGE:-selenium/standalone-chrome:158.0}"
 OPENCLAW_REPO="${OPENCLAW_IMAGE%:*}"
 OPENCLAW_TAG="${OPENCLAW_IMAGE##*:}"
 CHROMIUM_REPO="${CHROMIUM_IMAGE%:*}"
@@ -142,7 +142,7 @@ images:
   - name: ghcr.io/openclaw/openclaw
     newName: ${OPENCLAW_REPO}
     newTag: "${OPENCLAW_TAG}"
-  - name: chromedp/headless-shell
+  - name: selenium/standalone-chrome
     newName: ${CHROMIUM_REPO}
     newTag: "${CHROMIUM_TAG}"
 EOF
