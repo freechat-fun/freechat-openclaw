@@ -49,6 +49,16 @@ screen size is both the noVNC desktop and the viewport OpenClaw automates agains
 changes page screenshots; and the probes are `exec`+`wget` against `127.0.0.1` rather than `httpGet`,
 because Chrome binds CDP to loopback only while a kubelet httpGet probe targets the pod IP -- an
 httpGet probe here fails 18 times and the sidecar is killed after 90s even though Chrome is healthy.
+
+**Accepted risk** (decision, not an oversight): without the sandbox, a malicious page that exploits a
+Chrome renderer bug can read the browser profile (cookies, saved passwords, session tokens) and reach
+the pod's loopback services -- notably the gateway control API on :18789 and CDP on :9222, both
+verified reachable from this container. This is accepted because the sidecar mounts only
+`chromium-profile` and not the rest of `~/.openclaw`, runs as uid 1000 with no capabilities, a
+read-only root FS and an active seccomp filter, and would still need a second bug to escape the
+container. Revisit it if the browser starts browsing untrusted sites regularly; enabling the sandbox
+needs either `allowPrivilegeEscalation: true` on this container or a custom seccomp profile allowing
+unprivileged user namespaces.
 The startup script also removes `/tmp/.X99-lock` before starting Xvfb: `/tmp` is an emptyDir that
 outlives container restarts, so a stale lock from the previous run would otherwise abort Xvfb with
 "Server is already active for display 99".
