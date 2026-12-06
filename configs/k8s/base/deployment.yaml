@@ -184,11 +184,23 @@ spec:
           #    find its database and Chrome dies immediately with
           #    "chrome_crashpad_handler: --database is required". Only caches are
           #    written there (~3MB, regenerable), so an ephemeral dir is enough.
-          #  - DISPLAY + Xvfb are required for headed mode.
+          #  - DISPLAY + Xvfb are required for headed mode. The screen size is the
+          #    desktop noVNC shows AND the viewport OpenClaw automates against, so
+          #    changing it changes what page screenshots look like.
           #  - --disable-dev-shm-usage because a container's /dev/shm is only
           #    64MB; without it tabs crash with "Aw, Snap".
-          #  - --no-sandbox is deliberately NOT used: Chrome's sandbox works
-          #    under this securityContext (verified), so keep it enabled.
+          #  - --no-sandbox IS required here. Chrome's sandbox cannot work under
+          #    this securityContext: allowPrivilegeEscalation:false sets
+          #    PR_SET_NO_NEW_PRIVS, which blocks the setuid helper, and
+          #    seccompProfile RuntimeDefault blocks the unprivileged user
+          #    namespace fallback -- it dies with "Zygote process exited
+          #    prematurely ... (setuid sandbox: failed to move to new
+          #    namespaces)". Chrome shows an "unsupported command-line flag"
+          #    infobar for this; it is cosmetic. Enabling the sandbox would need
+          #    a custom seccomp profile or allowPrivilegeEscalation:true.
+          #    The Selenium image's /usr/bin/google-chrome wrapper prepends this
+          #    flag unconditionally; we pass it explicitly and launch the base
+          #    launcher so the flag set stays visible in this file.
           #  - --disk-cache-dir keeps the churny browser cache on the ephemeral
           #    /tmp instead of the PVC.
           #
@@ -208,16 +220,23 @@ spec:
               mkdir -p /tmp/home /tmp/chrome-cache
               export HOME=/tmp/home
               export DISPLAY=:99
-              Xvfb :99 -screen 0 1280x1024x24 -nolisten tcp &
+              # /tmp is an emptyDir that outlives container restarts, so a stale
+              # X lock from the previous run would make Xvfb abort with
+              # "Server is already active for display 99".
+              rm -f /tmp/.X99-lock /tmp/.X11-unix/X99
+              Xvfb :99 -screen 0 1600x900x24 -nolisten tcp &
               sleep 3
               x11vnc -display :99 -localhost -shared -forever \
                 -passwd "$VNC_PASSWORD" -noxdamage >/tmp/x11vnc.log 2>&1 &
               /opt/bin/noVNC/utils/novnc_proxy --listen 6080 --vnc localhost:5900 \
                 >/tmp/novnc.log 2>&1 &
-              exec google-chrome \
+              exec /opt/google/chrome/google-chrome-base \
+                --no-sandbox \
                 --remote-debugging-port=9222 \
                 --user-data-dir=/home/node/.openclaw/chromium-profile \
                 --profile-directory=Default \
+                --window-size=1600,900 \
+                --window-position=0,0 \
                 --disk-cache-dir=/tmp/chrome-cache \
                 --no-first-run \
                 --no-default-browser-check \

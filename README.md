@@ -38,12 +38,20 @@ stays confined to its own profile dir), so site logins survive pod restarts. `$H
 ephemeral `/tmp` dir instead: Chrome only writes regenerable caches there (~3MB of fontconfig/mesa
 data), and it *must* be writable because a read-only `$HOME` makes crashpad die at startup with
 `chrome_crashpad_handler: --database is required`. Browser caches also stay on the ephemeral `/tmp`
-emptyDir (`--disk-cache-dir`). Three details worth knowing when editing this container:
+emptyDir (`--disk-cache-dir`). Four details worth knowing when editing this container:
 `--disable-dev-shm-usage` is required (a container's `/dev/shm` is only 64MB, otherwise tabs crash
-with "Aw, Snap"); `--no-sandbox` is deliberately **not** used, since Chrome's sandbox works under
-this securityContext; and the probes are `exec`+`wget` against `127.0.0.1` rather than `httpGet`,
+with "Aw, Snap"); `--no-sandbox` is **required** here, because Chrome's sandbox cannot work under this
+securityContext -- `allowPrivilegeEscalation: false` sets `PR_SET_NO_NEW_PRIVS` (blocking the setuid
+helper) and `seccompProfile: RuntimeDefault` blocks the unprivileged user-namespace fallback, so
+Chrome dies with "Zygote process exited prematurely"; the "unsupported command-line flag" infobar it
+causes is cosmetic, and enabling the sandbox for real would need a custom seccomp profile; the Xvfb
+screen size is both the noVNC desktop and the viewport OpenClaw automates against, so changing it
+changes page screenshots; and the probes are `exec`+`wget` against `127.0.0.1` rather than `httpGet`,
 because Chrome binds CDP to loopback only while a kubelet httpGet probe targets the pod IP -- an
 httpGet probe here fails 18 times and the sidecar is killed after 90s even though Chrome is healthy.
+The startup script also removes `/tmp/.X99-lock` before starting Xvfb: `/tmp` is an emptyDir that
+outlives container restarts, so a stale lock from the previous run would otherwise abort Xvfb with
+"Server is already active for display 99".
 Three init containers run before it:
 `fix-filesystem-permissions` (root) creates the on-PVC directory layout and chowns everything to
 1000:1000; `init-config` (uid 1000) seeds `openclaw.json`/`AGENTS.md` from the ConfigMap; then
