@@ -311,7 +311,13 @@ spec:
             limits:
               cpu: "1"
               # Headroom for Xvfb + x11vnc + websockify alongside Chrome.
-              memory: 1536Mi
+              # 2Gi: at the previous 1536Mi limit the sidecar was OOMKilled
+              # (exit 137) after ~39 minutes of browsing, which interrupts
+              # whatever the agent was doing in the browser. Chrome's footprint
+              # grows with tabs open, so this is sized for a long session --
+              # if it OOMs again, look at what is accumulating rather than
+              # just raising it further.
+              memory: 2Gi
           securityContext:
             runAsNonRoot: true
             runAsUser: 1000
