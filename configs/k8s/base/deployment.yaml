@@ -63,13 +63,33 @@ spec:
           # container only creates the two dirs it seeds into (workspace/,
           # chromium-profile/). It runs as uid 1000, so those dirs end up
           # writable by the uid-1000 gateway and chromium sidecar.
+          #
+          # It also seeds PER-AGENT workspaces: the wrapper injects every
+          # gitignored configs/k8s/workspace-<agent-id>/*.md into the ConfigMap
+          # as key "<agent-id>.<filename>" (see merge_openclaw_config in
+          # scripts/setenv.sh), and the loop below copies each one into
+          # ~/.openclaw/workspace-<agent-id>/. Without this, a fresh deployment
+          # would let OpenClaw seed its stock SOUL/USER/IDENTITY templates and
+          # the agent's customized persona would be lost.
           command:
             - sh
             - -c
             - |
+              set -e
               mkdir -p /home/node/.openclaw/workspace /home/node/.openclaw/chromium-profile \
               && cp /config/openclaw.json /home/node/.openclaw/openclaw.json \
               && if [ ! -f /home/node/.openclaw/workspace/AGENTS.md ]; then cp /config/AGENTS.md /home/node/.openclaw/workspace/AGENTS.md; fi
+              # `*.*.md` (two dots) matches only the per-agent seed keys, e.g.
+              # english-teacher.SOUL.md -> agent "english-teacher", file
+              # "SOUL.md". It skips the default agent's own `AGENTS.md` (one
+              # dot) and `openclaw.json`.
+              for src in /config/*.*.md; do
+                [ -e "$src" ] || continue
+                key=$(basename "$src")
+                dir="/home/node/.openclaw/workspace-${key%%.*}"
+                mkdir -p "$dir"
+                if [ ! -f "$dir/${key#*.}" ]; then cp "$src" "$dir/${key#*.}"; fi
+              done
           securityContext:
             runAsUser: 1000
             runAsGroup: 1000

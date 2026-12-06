@@ -18,6 +18,7 @@ configs/k8s/
 │   ├── pvc.yaml                # standalone PVC `freechat-openclaw` (applied by install.sh if missing)
 │   └── openclaw-config-cm.yaml # TRACKED ConfigMap patch placeholder (`openclaw.json: "{}"`; non-sensitive)
 ├── openclaw.json               # REAL runtime config, plain JSON (gitignored)
+├── workspace-<agent-id>/       # per-agent workspace seeds, e.g. persona files (gitignored)
 ├── deploy.env                  # non-secret params + image tags (gitignored)
 ├── secrets.env                 # KEY=value secrets (gitignored)
 └── kube-private.conf           # kubeconfig (gitignored)
@@ -86,6 +87,40 @@ the existing PVC — with all `~/.openclaw` data — is reused untouched. The `i
 overwrites `openclaw.json` from the ConfigMap each start (matching the legacy `CONFIG_MODE=overwrite`);
 runtime state (paired devices, sessions) lives in SQLite on the PVC and is never touched.
 
+`AGENTS.md` is the opposite: `init-config` seeds it **only when the file is missing**, and OpenClaw
+never refreshes a workspace `AGENTS.md` it considers customized -- which is anything that is neither
+the current stock template nor a retired stock hash (`isGeneratedTemplateContent`). So editing
+`data.AGENTS.md` in `configs/k8s/base/configmap.yaml` affects fresh workspaces only; an existing
+`~/.openclaw/workspace/AGENTS.md` on the PVC keeps its old text until you replace it by hand.
+
+### Custom agent personas (`workspace-<agent-id>/`)
+
+A customized agent's persona lives in its workspace as `SOUL.md`, `USER.md`, `IDENTITY.md` and
+`AGENTS.md`. None of that is in the ConfigMap by default, so a **fresh deployment would lose it**:
+OpenClaw seeds a new workspace with its own stock templates, and the agent would come back as a
+generic assistant with none of its persona. To make a persona reproducible, keep its files in a
+gitignored directory named after the agent:
+
+```
+configs/k8s/workspace-english-teacher/{AGENTS.md,SOUL.md,USER.md,IDENTITY.md}
+```
+
+`merge_openclaw_config` injects every `*.md` under `configs/k8s/workspace-<agent-id>/` into the
+ConfigMap as keys named `<agent-id>.<filename>`, and the `init-config` container copies each one into
+`~/.openclaw/workspace-<agent-id>/`. The convention assumes the agent's workspace is
+`~/.openclaw/workspace-<agent-id>`, which is how the `english-teacher` agent is configured.
+
+- **Private by design**: these files hold persona and personal details, so they are gitignored and
+  travel with `openclaw.json`/`secrets.env`/`deploy.env` when you deploy elsewhere. The tracked
+  `overlay/openclaw-config-cm.yaml` placeholder stays clean.
+- **Only when missing**: like the default `AGENTS.md`, a seed is never copied over an existing file,
+  so edits made on the PVC always win. Drop the file on the PVC (or restore it from the seed dir) to
+  re-seed.
+- **Byte-exact**: the content is injected with the `|+` block style, so the seeded file is identical
+  to the source (verified by md5 against the live workspace).
+- To capture a persona from a running deployment, copy the files out of the pod, e.g.
+  `kubectl exec <pod> -c gateway -- cat /home/node/.openclaw/workspace-english-teacher/SOUL.md`.
+
 ## Setup
 
 1. Place the kubeconfig at `configs/k8s/kube-private.conf`.
@@ -109,7 +144,7 @@ runtime state (paired devices, sessions) lives in SQLite on the PVC and is never
    `scripts/setenv.sh`), so the placeholder stays clean and visible to git. Edit
    `openclaw.json`, never the placeholder content (keep it `"{}"`).
 
-All four files are gitignored — they never leave your machine.
+All of these are gitignored — they never leave your machine.
 
 ## Cluster prerequisites (optional, for the public /voice ingress)
 
@@ -247,9 +282,12 @@ scripts/sync-base.sh                     # from the sibling ../openclaw checkout
 scripts/sync-base.sh --source <path>/scripts/k8s/manifests   # explicit path
 ```
 
-It copies the upstream manifests into `configs/k8s/base/`, re-applies the one
-local customization (excluding `pvc.yaml` so the existing data PVC is reused),
-and runs `render.sh` to validate. New resources upstream adds are preserved; if
+It copies the upstream manifests into `configs/k8s/base/`, re-applies the automated local
+customization (excluding `pvc.yaml` so the existing data PVC is reused), and runs `render.sh` to
+validate. Two files carry **manual** customizations — syncing overwrites them, so re-apply them by
+hand before committing (the script warns): in `base/deployment.yaml`, the chromium native sidecar
+block (marked `# LOCAL CUSTOMIZATION`) and the per-agent workspace seeding loop in `init-config`; and
+in `base/configmap.yaml`, the merged `data.AGENTS.md`. New resources upstream adds are preserved; if
 an upstream rename breaks an overlay patch, `render.sh` fails loudly and you
 edit `configs/k8s/overlay/*-patch.yaml` to match. Review with
 `git diff configs/k8s/base` and commit.

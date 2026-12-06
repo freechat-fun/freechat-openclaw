@@ -30,6 +30,9 @@ configs/k8s/kube-private.conf
 configs/k8s/deploy.env
 configs/k8s/secrets.env
 configs/k8s/openclaw.json
+# Per-agent workspace seeds (persona: SOUL/USER/IDENTITY/AGENTS). Private, so
+# they are injected into the ConfigMap at render time instead of being tracked.
+configs/k8s/workspace-*/
 
 # Claude Code local guide
 CLAUDE.md

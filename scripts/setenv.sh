@@ -77,33 +77,76 @@ CHROMIUM_TAG="${CHROMIUM_IMAGE##*:}"
 # patches first, then the wrapper's, so the real config wins).
 OPENCLAW_JSON="${CONFIG_DIR}/openclaw.json"
 
+# Per-agent workspace seeds: every ${CONFIG_DIR}/workspace-<agent-id>/ directory
+# (gitignored -- it holds persona files like SOUL.md/USER.md/IDENTITY.md, which
+# are private) is injected into the ConfigMap as keys named
+# "<agent-id>.<filename>". init-config in base/deployment.yaml copies each into
+# ~/.openclaw/workspace-<agent-id>/<filename>, so a fresh deployment reproduces
+# a customized agent instead of letting OpenClaw seed its stock templates.
+# Only *.md files are picked up, which is what lets init-config tell these keys
+# apart from the default agent's own `AGENTS.md` and from `openclaw.json` (see
+# the `/config/*.*.md` glob there).
+WORKSPACE_SEED_GLOB="${CONFIG_DIR}/workspace-*"
+
 # merge_openclaw_config <out>: render a temp ConfigMap strategic-merge patch at
-# <out> whose data.openclaw.json is the real config from OPENCLAW_JSON (as a `|-`
-# block scalar, 4-space content indent -- matches the hand-edited format).
+# <out> carrying the private data: data.openclaw.json (the real config from
+# OPENCLAW_JSON, as a `|-` block) plus one key per workspace seed file found
+# under WORKSPACE_SEED_GLOB (as `|+` blocks, so they stay byte-exact). Content
+# is indented 4 spaces -- matches the hand-edited format.
 # prepare_overlay injects this temp patch via the wrapper kustomization so it
-# overrides the tracked placeholder's `openclaw.json: "{}"`. Called from
-# prepare_overlay so install/upgrade/render (and sync-base via render) all stay
-# in sync. Dies loudly if openclaw.json is missing.
+# overrides the tracked placeholder's `openclaw.json: "{}"` and adds the seed
+# keys on top. Called from prepare_overlay so install/upgrade/render (and
+# sync-base via render) all stay in sync. Dies loudly if openclaw.json is
+# missing; having no seed dir is fine (seeding is optional), and the number of
+# seeded files is reported on stderr when there is one.
 merge_openclaw_config() {
   local out="$1"
   [[ -f "${OPENCLAW_JSON}" ]] || die "ERROR: openclaw.json missing: ${OPENCLAW_JSON}
   Put your real runtime config (plain JSON; \${ENV} substitution ok) there. It is gitignored."
-  python3 - "${OPENCLAW_JSON}" "${out}" <<'PY'
-import sys
-src, out = sys.argv[1:3]
-text = open(src).read().rstrip("\n")
-body = "\n".join("    " + l if l.strip() else l for l in text.split("\n"))
-open(out, "w").write(
-    "apiVersion: v1\n"
-    "kind: ConfigMap\n"
-    "metadata:\n"
-    "  name: openclaw-config\n"
-    "  labels:\n"
-    "    app: openclaw\n"
-    "data:\n"
-    "  openclaw.json: |-\n"
-    + body + "\n"
-)
+  python3 - "${OPENCLAW_JSON}" "${WORKSPACE_SEED_GLOB}" "${out}" <<'PY'
+import glob, os, sys
+src, seed_glob, out = sys.argv[1:4]
+
+def block(text, keep):
+    # Indent content by 4 spaces like the hand-edited manifests. Blank lines
+    # stay empty (no trailing whitespace).
+    # keep=True (seed files) emits the text verbatim under `|+`, so the file
+    # seeded into the workspace is byte-identical to the source; keep=False
+    # (openclaw.json) strips trailing newlines under `|-`, as before.
+    if not keep:
+        text = text.rstrip("\n")
+    lines = text.split("\n")
+    if text.endswith("\n"):
+        lines = lines[:-1]
+    return "".join((("    " + l) if l.strip() else l) + "\n" for l in lines), \
+        ("|+" if keep else "|-")
+
+entries = [("openclaw.json", open(src).read(), False)]
+
+seed_dirs = sorted(d for d in glob.glob(seed_glob) if os.path.isdir(d))
+for d in seed_dirs:
+    agent = os.path.basename(d)[len("workspace-"):]
+    if not agent:
+        continue
+    for f in sorted(glob.glob(os.path.join(d, "*.md"))):
+        entries.append(("{}.{}".format(agent, os.path.basename(f)),
+                        open(f).read(), True))
+
+doc = ["apiVersion: v1\n", "kind: ConfigMap\n", "metadata:\n",
+       "  name: openclaw-config\n", "  labels:\n", "    app: openclaw\n",
+       "data:\n"]
+for key, text, keep in entries:
+    body, style = block(text, keep)
+    doc.append("  {}: {}\n".format(key, style))
+    doc.append(body)
+open(out, "w").write("".join(doc))
+
+seeded = len(entries) - 1
+if seeded:
+    # stderr: prepare_overlay's stdout is captured by callers as the temp dir.
+    print("  workspace seeds: {} file(s) from {}".format(
+        seeded, ", ".join(os.path.basename(d) for d in seed_dirs)),
+        file=sys.stderr)
 PY
 }
 

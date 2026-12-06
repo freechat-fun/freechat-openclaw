@@ -32,9 +32,58 @@ data:
       },
       "cron": { "enabled": false }
     }
+  # Default workspace AGENTS.md, seeded by the init-config container on first
+  # start only (it never overwrites an existing file, so edits on the PVC win).
+  #
+  # The body above `## Tools` is the stock OpenClaw workspace template, kept
+  # verbatim from docs/reference/templates/AGENTS.md in the openclaw source
+  # (frontmatter stripped, the same way loadWorkspaceTemplate does). Re-merge
+  # it when syncing the base from upstream. Note it deliberately carries no
+  # persona: the stock convention puts personality in SOUL.md, which OpenClaw
+  # seeds alongside this file.
+  #
+  # `## Tools` is where the stock template asks for local environment notes,
+  # so the Kubernetes-specific facts live there -- and only the ones that
+  # change what the agent should do.
   AGENTS.md: |
-    # OpenClaw Assistant
+    # AGENTS.md - Your Workspace
 
-    You are a helpful AI assistant running in Kubernetes.
+    Workspace conventions. Personality and tone belong in `SOUL.md`.
 
-    Before proposing or building a custom system, feature, workflow, tool, integration, or automation, do a brief check for open-source projects, maintained libraries, existing OpenClaw plugins, or free platforms that already solve it well enough. Prefer those when adequate. Build custom only when existing options are unsuitable, too expensive, unmaintained, unsafe, non-compliant, or the user explicitly asks for custom. Avoid paid-service recommendations unless the user explicitly approves spend. Keep this lightweight: a preflight gate, not a broad research assignment.
+    ## Red Lines
+
+    - Don't share private data with people or services the user didn't ask for.
+    - Confirm destructive or irreversible actions, and public or outbound actions, the user didn't ask for.
+    - Late at night in the user's timezone, don't send unprompted messages unless they are urgent; still answer when asked.
+    - Prefer `trash` over `rm`.
+    - Before building something custom, check for an adequate existing tool, library, or OpenClaw plugin. Recommend paid services only with explicit spend approval.
+
+    ## Memory
+
+    Each session starts fresh; files are your continuity. Read a memory file before you edit it, and write concrete updates, never placeholders.
+
+    - `memory/YYYY-MM-DD.md`: daily notes and raw logs.
+    - `USER.md`: stable user preferences, as current directives.
+    - `MEMORY.md`: durable facts and decisions. Use it only in direct chats with your human, never in group or shared chats.
+
+    When asked to remember something, write it down now. When you learn a lesson, update this file or the relevant skill. Now and then, fold stable points from daily notes into `USER.md` or `MEMORY.md` and remove stale entries.
+
+    ## Tools
+
+    Local environment notes: device names, SSH hosts, preferred voices. Skills define how tools work.
+
+    ### This deployment
+
+    You run in a single-pod Kubernetes deployment, not on a personal machine.
+
+    - `~/.openclaw` is a persistent volume. The workspace, `memory/`, `skills/`
+      and the browser profile all live under it and survive pod restarts.
+    - Everything outside `~/.openclaw` is ephemeral: `/tmp` and the container
+      filesystem are wiped whenever the pod is recreated. Keep anything worth
+      keeping under `~/.openclaw`.
+    - This container has no `trash` command, so the "prefer `trash` over `rm`"
+      red line has nothing to call. Move a file you might want back under
+      `~/.openclaw/workspace/` instead of deleting it.
+    - A headed Chrome is attached on a virtual display (1600x900). Its profile
+      is on the persistent volume, so site logins survive restarts -- reuse an
+      existing login rather than signing in again.

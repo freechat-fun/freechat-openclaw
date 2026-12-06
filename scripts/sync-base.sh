@@ -57,8 +57,12 @@ cp -p "${SOURCE}/"*.yaml "${BASE_DIR}/"
 echo "Copied $(ls "${BASE_DIR}/"*.yaml | wc -l) manifest files."
 echo
 echo "WARN: base/*.yaml were just overwritten with upstream copies. Re-apply the"
-echo "      LOCAL CUSTOMIZATION in base/deployment.yaml (the chromium native"
-echo "      sidecar block, marked '# LOCAL CUSTOMIZATION') before committing."
+echo "      LOCAL CUSTOMIZATIONS before committing:"
+echo "        - base/deployment.yaml: the chromium native sidecar block"
+echo "          (marked '# LOCAL CUSTOMIZATION') and the per-agent workspace"
+echo "          seeding loop in init-config (copies '<agent>.<file>.md' keys)"
+echo "        - base/configmap.yaml: data.AGENTS.md -- the merged default"
+echo "          workspace template (stock body + 'This deployment' notes)"
 
 # 2) Re-apply the local customization on kustomization.yaml: drop our previous
 #    header (if present) and the pvc.yaml resource line, then re-prepend the
