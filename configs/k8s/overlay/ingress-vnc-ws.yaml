@@ -1,0 +1,48 @@
+# WebSocket endpoint for noVNC, WITHOUT ingress basic auth.
+#
+# Why this must be a separate Ingress with no auth: browsers do not send HTTP
+# Basic auth credentials on a WebSocket handshake -- the WebSocket API cannot
+# set custom headers, and Chrome/Firefox do not reuse the auth cache for the
+# upgrade request. With auth on this path the browser gets `GET /websockify
+# 401`, so vnc.html loads but never reaches the VNC password prompt.
+#
+# What still protects the session:
+#   - TLS (same certificate as the pages)
+#   - the x11vnc password, requested by the RFB handshake itself -- noVNC
+#     prompts for it. NOTE: classic VNC auth only uses the FIRST 8 CHARACTERS
+#     of VNC_PASSWORD (DES challenge-response), so keep those 8 strong.
+#   - x11vnc binds loopback only; this path is the sole route in.
+#
+# Annotations are per-Ingress, which is why this cannot be expressed as a
+# second path inside ingress-vnc.yaml. Consider adding
+# nginx.ingress.kubernetes.io/whitelist-source-range here as well.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: openclaw-vnc-ws
+  labels:
+    app: openclaw
+  annotations:
+    cert-manager.io/cluster-issuer: freechat-letsencrypt-http01
+    nginx.ingress.kubernetes.io/ssl-redirect: "true"
+    # A VNC session is a single long-lived WebSocket.
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-http-version: "1.1"
+spec:
+  ingressClassName: nginx
+  tls:
+    - hosts:
+        - openclaw-browser.jiangsier.xyz
+      secretName: openclaw-browser.jiangsier.xyz-tls
+  rules:
+    - host: openclaw-browser.jiangsier.xyz
+      http:
+        paths:
+          - path: /websockify
+            pathType: Exact
+            backend:
+              service:
+                name: openclaw
+                port:
+                  name: novnc

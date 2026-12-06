@@ -134,12 +134,27 @@ Access is layered, and each layer is independent:
 
 | Layer | Where | Backed by |
 | --- | --- | --- |
-| TLS | `overlay/ingress-vnc.yaml` | cert-manager, Let's Encrypt |
-| HTTP basic auth | same Ingress | `Secret/openclaw-vnc-auth`, built by `apply_vnc_auth_secret` from `VNC_AUTH_USER` / `VNC_AUTH_PASSWORD` |
+| TLS | `overlay/ingress-vnc.yaml`, `ingress-vnc-ws.yaml` | cert-manager, Let's Encrypt |
+| HTTP basic auth | `ingress-vnc.yaml` (pages only) | `Secret/openclaw-vnc-auth`, built by `apply_vnc_auth_secret` from `VNC_AUTH_USER` / `VNC_AUTH_PASSWORD` |
 | VNC password | `x11vnc` in the sidecar | `VNC_PASSWORD` |
 
 `x11vnc` binds loopback only, so the raw VNC port is never reachable -- only the noVNC
 WebSocket on :6080 is, and only through the Ingress.
+
+**The `/websockify` path deliberately has no basic auth** (`ingress-vnc-ws.yaml`).
+Browsers do not send HTTP Basic auth credentials on a WebSocket handshake -- the
+WebSocket API cannot set custom headers, and Chrome/Firefox do not reuse the auth
+cache for the upgrade request. With auth on that path the browser gets
+`GET /websockify 401`: `vnc.html` loads, but the client can never connect and never
+reaches the VNC password prompt. The session is still protected by TLS plus the
+x11vnc password, which is requested by the RFB handshake itself. Annotations are
+per-Ingress, which is why this needs a second Ingress rather than a second path --
+ingress-nginx applies them per Ingress, and doing so does not weaken the auth on the
+pages (verified: `/websockify` returns 101, `/vnc.html` still returns 401).
+
+**Classic VNC auth only uses the first 8 characters of `VNC_PASSWORD`** (DES
+challenge-response). Pasting the whole value works, but only those 8 are significant
+-- make them strong.
 
 Operational notes:
 

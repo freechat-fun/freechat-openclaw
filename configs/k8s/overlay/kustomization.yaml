@@ -42,6 +42,7 @@ resources:
   - ../base
   - ingress.yaml
   - ingress-vnc.yaml
+  - ingress-vnc-ws.yaml
 patches:
   - path: openclaw-config-cm.yaml
   - path: deployment-patch.yaml
