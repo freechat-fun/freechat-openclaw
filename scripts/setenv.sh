@@ -166,3 +166,31 @@ die() { echo "$*" >&2; echo >&2; exit 1; }
 check_kubectl() { command -v kubectl &>/dev/null || die "ERROR: kubectl not found in PATH."; }
 check_helm()    { command -v helm    &>/dev/null || die "ERROR: helm not found in PATH."; }
 check_docker()  { command -v docker  &>/dev/null || die "ERROR: docker not found in PATH."; }
+
+# apply_vnc_auth_secret: build Secret/openclaw-vnc-auth holding an htpasswd
+# blob under the key "auth" (the format ingress-nginx's basic auth expects).
+# Credentials come from VNC_AUTH_USER / VNC_AUTH_PASSWORD in secrets.env, so the
+# hash never enters git. Skipped with a warning if they are unset, so the main
+# deployment still applies when remote-browser access is not configured.
+# The name is deliberately unprefixed: it is created here rather than through
+# Kustomize, and overlay/ingress-vnc.yaml references it by literal name in an
+# annotation (annotations are not rewritten by namePrefix).
+apply_vnc_auth_secret() {
+  local user pass hash tmp
+  user="$(grep -m1 '^VNC_AUTH_USER=' "${SECRETS_ENV}" 2>/dev/null | cut -d= -f2-)"
+  pass="$(grep -m1 '^VNC_AUTH_PASSWORD=' "${SECRETS_ENV}" 2>/dev/null | cut -d= -f2-)"
+  if [[ -z "${user}" || -z "${pass}" ]]; then
+    echo "WARNING: VNC_AUTH_USER/VNC_AUTH_PASSWORD not set in ${SECRETS_ENV}." >&2
+    echo "         Skipping Secret/openclaw-vnc-auth; the remote browser will 503 until they are added." >&2
+    return 0
+  fi
+  hash="$(openssl passwd -apr1 "${pass}")" || die "ERROR: openssl passwd failed."
+  tmp="$(mktemp)"
+  printf '%s:%s\n' "${user}" "${hash}" > "${tmp}"
+  kubectl --kubeconfig "${KUBE_CONFIG}" create secret generic openclaw-vnc-auth \
+    --from-file=auth="${tmp}" \
+    --namespace="${NAMESPACE}" \
+    --dry-run=client -o yaml \
+    | kubectl --kubeconfig "${KUBE_CONFIG}" apply --server-side --field-manager=openclaw -f - "${ARGS[@]}"
+  rm -f "${tmp}"
+}

@@ -75,6 +75,14 @@ runtime state (paired devices, sessions) lives in SQLite on the PVC and is never
 3. Fill `configs/k8s/secrets.env` with `KEY=value` lines for every runtime env var
    (`OPENCLAW_GATEWAY_TOKEN`, provider API keys, Telegram/Twilio tokens, phone numbers, etc.).
    These are loaded into `Secret/openclaw-secrets` and consumed via `envFrom`.
+   The remote-browser feature adds three keys (see "Remote browser access" below):
+
+   | Key | Consumed by | Layer |
+   | --- | --- | --- |
+   | `VNC_PASSWORD` | `x11vnc` in the chromium sidecar | VNC server auth |
+   | `VNC_AUTH_USER` | `apply_vnc_auth_secret` (setenv.sh) | ingress basic auth |
+   | `VNC_AUTH_PASSWORD` | `apply_vnc_auth_secret` (setenv.sh) | ingress basic auth |
+
 4. Put the real `openclaw.json` at `configs/k8s/openclaw.json` (plain JSON; `${ENV}`
    substitution from the Secret is supported). The tracked
    `configs/k8s/overlay/openclaw-config-cm.yaml` is a non-sensitive placeholder
@@ -114,6 +122,40 @@ scripts/pod-cp.sh -d <a> <b>       # download file from gateway
 
 Common flags for all scripts: `--kubeconfig <path>`, `-n|--namespace <ns>`, `-p|--project <name>`
 (Deployment name, default `openclaw`), `-v|--verbose`.
+
+## Remote browser access (noVNC)
+
+The chromium sidecar can be viewed and driven from a browser: `x11vnc` mirrors the
+Xvfb display, and noVNC (bundled with the image) serves a browser-based VNC client over
+a WebSocket. Visit `https://openclaw-browser.jiangsier.xyz` -- you get the same desktop
+OpenClaw drives, with working mouse and keyboard.
+
+Access is layered, and each layer is independent:
+
+| Layer | Where | Backed by |
+| --- | --- | --- |
+| TLS | `overlay/ingress-vnc.yaml` | cert-manager, Let's Encrypt |
+| HTTP basic auth | same Ingress | `Secret/openclaw-vnc-auth`, built by `apply_vnc_auth_secret` from `VNC_AUTH_USER` / `VNC_AUTH_PASSWORD` |
+| VNC password | `x11vnc` in the sidecar | `VNC_PASSWORD` |
+
+`x11vnc` binds loopback only, so the raw VNC port is never reachable -- only the noVNC
+WebSocket on :6080 is, and only through the Ingress.
+
+Operational notes:
+
+- The VNC Ingress is deliberately **separate** from `ingress.yaml`. The basic-auth
+  annotation applies to every path in its Ingress, so merging them would also protect
+  `/voice` -- and the Twilio webhook cannot present credentials.
+- `ingress-vnc.yaml` hardcodes the host. Changing it means editing that file *and* the
+  DNS record, the same way `INGRESS_HOST` works for the main Ingress.
+- Do not add `nginx.ingress.kubernetes.io/configuration-snippet` for WebSocket support:
+  ingress-nginx has handled the `Upgrade`/`Connection` headers automatically since
+  v0.24, and this cluster's admission webhook rejects snippets anyway.
+- This grants full control of a browser that is logged into your accounts. Consider
+  adding `nginx.ingress.kubernetes.io/whitelist-source-range` if you have a fixed IP.
+- To rotate credentials: change the values in `secrets.env` and re-run
+  `scripts/upgrade.sh` (it rebuilds both `Secret/openclaw-secrets` and
+  `Secret/openclaw-vnc-auth`). `VNC_PASSWORD` only takes effect once the pod restarts.
 
 ## Notes for operators
 

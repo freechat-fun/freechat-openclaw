@@ -1,0 +1,58 @@
+# Remote-browser Ingress: browser-based VNC (noVNC) over WebSocket.
+#
+# This is a SEPARATE Ingress from ingress.yaml on purpose. The basic-auth
+# annotation applies to every path in its Ingress, so putting it on the main
+# one would also protect /voice -- and the Twilio webhook cannot present
+# credentials, which would break voice calls outright.
+#
+# Access path: browser -> HTTPS + basic auth (here) -> Service :6080 ->
+# novnc_proxy -> x11vnc (loopback, VNC_PASSWORD) -> Xvfb :99 -> Chrome.
+#
+# The auth Secret is built by scripts/install.sh / upgrade.sh from
+# VNC_AUTH_USER / VNC_AUTH_PASSWORD in configs/k8s/secrets.env, as an htpasswd
+# blob under the key "auth" (what ingress-nginx expects). It is created
+# out-of-band rather than via Kustomize so the password hash never enters git.
+#
+# NOTE: this grants full control of a browser that is logged into your
+# accounts. Keep the auth annotation, and consider adding
+# nginx.ingress.kubernetes.io/whitelist-source-range if you have a fixed IP.
+#
+# Requires a DNS record for VNC_HOST (configs/k8s/deploy.env) pointing at the
+# ingress controller before cert-manager can issue the certificate.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: openclaw-vnc
+  labels:
+    app: openclaw
+  annotations:
+    cert-manager.io/cluster-issuer: freechat-letsencrypt-http01
+    nginx.ingress.kubernetes.io/ssl-redirect: "true"
+    # Long timeouts: a VNC session is a single long-lived WebSocket.
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-http-version: "1.1"
+    # WebSocket upgrade needs no configuration-snippet here: ingress-nginx has
+    # handled the Upgrade/Connection headers automatically since v0.24 (this
+    # cluster runs v1.11.2). Snippets are rejected anyway -- the ingress
+    # admission webhook has allow-snippet-annotations disabled.
+    nginx.ingress.kubernetes.io/auth-type: basic
+    nginx.ingress.kubernetes.io/auth-secret: openclaw-vnc-auth
+    nginx.ingress.kubernetes.io/auth-realm: "OpenClaw remote browser"
+spec:
+  ingressClassName: nginx
+  tls:
+    - hosts:
+        - openclaw-browser.jiangsier.xyz
+      secretName: openclaw-browser.jiangsier.xyz-tls
+  rules:
+    - host: openclaw-browser.jiangsier.xyz
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: openclaw
+                port:
+                  name: novnc

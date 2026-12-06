@@ -1,5 +1,6 @@
 # Strategic-merge patch on Service/openclaw (base).
-# Adds the voice port (3334) alongside the base gateway port (18789).
+# Adds the voice port (3334) alongside the base gateway port (18789), plus the
+# noVNC port (6080) used by the remote-browser Ingress (ingress-vnc.yaml).
 apiVersion: v1
 kind: Service
 metadata:
@@ -9,4 +10,8 @@ spec:
     - name: voice
       port: 3334
       targetPort: 3334
+      protocol: TCP
+    - name: novnc
+      port: 6080
+      targetPort: novnc
       protocol: TCP

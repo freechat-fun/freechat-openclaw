@@ -18,6 +18,9 @@ kubectl --kubeconfig "${KUBE_CONFIG}" create secret generic openclaw-secrets \
   --dry-run=client -o yaml \
   | kubectl --kubeconfig "${KUBE_CONFIG}" apply --server-side --field-manager=openclaw -f - "${ARGS[@]}"
 
+# Basic-auth Secret behind the remote-browser Ingress (overlay/ingress-vnc.yaml).
+apply_vnc_auth_secret
+
 OVERLAY_DIR="$(prepare_overlay)"
 CFG_TMP=""
 trap 'rm -rf "${OVERLAY_DIR}"; [[ -n "${CFG_TMP}" ]] && rm -f "${CFG_TMP}" "${CFG_TMP}.diff"' EXIT

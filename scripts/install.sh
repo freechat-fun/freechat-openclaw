@@ -28,6 +28,9 @@ kubectl --kubeconfig "${KUBE_CONFIG}" create secret generic openclaw-secrets \
   --dry-run=client -o yaml \
   | kubectl --kubeconfig "${KUBE_CONFIG}" apply --server-side --field-manager=openclaw -f - "${ARGS[@]}"
 
+# 1b) Basic-auth Secret behind the remote-browser Ingress (overlay/ingress-vnc.yaml).
+apply_vnc_auth_secret
+
 # 2) Namespace (idempotent).
 echo "Ensuring namespace ${NAMESPACE}..."
 kubectl --kubeconfig "${KUBE_CONFIG}" create namespace "${NAMESPACE}" \

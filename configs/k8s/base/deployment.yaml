@@ -191,6 +191,16 @@ spec:
           #    under this securityContext (verified), so keep it enabled.
           #  - --disk-cache-dir keeps the churny browser cache on the ephemeral
           #    /tmp instead of the PVC.
+          #
+          # Remote control: x11vnc mirrors the Xvfb display and noVNC serves a
+          # browser-based VNC client bridged over WebSocket. Both ship with this
+          # image (the stock entrypoint would have started them on :7900).
+          # Access is layered: x11vnc binds loopback only and requires
+          # VNC_PASSWORD, so the raw VNC port is never reachable; noVNC listens
+          # on :6080 for the ingress, which terminates TLS and enforces HTTP
+          # basic auth (see overlay/ingress-vnc.yaml). NOTE: this grants full
+          # control of a browser that is logged into your accounts -- keep the
+          # ingress auth in place.
           command:
             - /bin/sh
             - -c
@@ -200,6 +210,10 @@ spec:
               export DISPLAY=:99
               Xvfb :99 -screen 0 1280x1024x24 -nolisten tcp &
               sleep 3
+              x11vnc -display :99 -localhost -shared -forever \
+                -passwd "$VNC_PASSWORD" -noxdamage >/tmp/x11vnc.log 2>&1 &
+              /opt/bin/noVNC/utils/novnc_proxy --listen 6080 --vnc localhost:5900 \
+                >/tmp/novnc.log 2>&1 &
               exec google-chrome \
                 --remote-debugging-port=9222 \
                 --user-data-dir=/home/node/.openclaw/chromium-profile \
@@ -215,9 +229,17 @@ spec:
             - name: cdp
               containerPort: 9222
               protocol: TCP
+            - name: novnc
+              containerPort: 6080
+              protocol: TCP
           env:
             - name: DISPLAY
               value: ":99"
+            - name: VNC_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: openclaw-secrets
+                  key: VNC_PASSWORD
           # Probes are exec+wget against 127.0.0.1, NOT httpGet: Chrome binds the
           # DevTools port to loopback only, while a kubelet httpGet probe targets
           # the pod IP and would be refused (that loopback binding is deliberate
@@ -246,10 +268,11 @@ spec:
           resources:
             requests:
               cpu: 100m
-              memory: 256Mi
+              memory: 384Mi
             limits:
               cpu: "1"
-              memory: 1Gi
+              # Headroom for Xvfb + x11vnc + websockify alongside Chrome.
+              memory: 1536Mi
           securityContext:
             runAsNonRoot: true
             runAsUser: 1000
