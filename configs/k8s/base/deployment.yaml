@@ -390,11 +390,11 @@ spec:
                   optional: true
           resources:
             requests:
-              memory: 512Mi
-              cpu: 250m
+              memory: 2Gi
+              cpu: "1"
             limits:
-              memory: 4Gi
-              cpu: "2"
+              memory: 8Gi
+              cpu: "4"
           startupProbe:
             httpGet: { path: /healthz, port: 18789 }
             periodSeconds: 5

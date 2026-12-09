@@ -144,6 +144,16 @@ ConfigMap as keys named `<agent-id>.<filename>`, and the `init-config` container
    `scripts/setenv.sh`), so the placeholder stays clean and visible to git. Edit
    `openclaw.json`, never the placeholder content (keep it `"{}"`).
 
+   **Do not nest placeholders in `secrets.env`.** `envFrom: secretRef` does no shell
+   expansion, so `PHONE=+${_PHONE}` becomes the *literal* string `+${_PHONE}` — and
+   that is what OpenClaw then substitutes into the config. Values that must match a
+   format fail validation: `voice-call`'s `allowFrom` requires E.164
+   (`^\+[1-9]\d{1,14}$`), and an unresolved placeholder there makes `doctor --fix` exit
+   non-zero, which fails the `migrate-config` init container and leaves the pod stuck in
+   `Init` with no application logs to explain why. Write the whole value out instead
+   (`PHONE=+15551234567`). Note this surfaced only when a stricter OpenClaw version
+   arrived — the broken value had been sitting in the config unnoticed until then.
+
 All of these are gitignored — they never leave your machine.
 
 ## Cluster prerequisites (optional, for the public /voice ingress)
