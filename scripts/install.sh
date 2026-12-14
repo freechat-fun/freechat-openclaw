@@ -31,6 +31,9 @@ kubectl --kubeconfig "${KUBE_CONFIG}" create secret generic openclaw-secrets \
 # 1b) Basic-auth Secret behind the remote-browser Ingress (overlay/ingress-vnc.yaml).
 apply_vnc_auth_secret
 
+# 1c) Optional Happy integration secret sanity check (only when HAPPY_ENABLED=true).
+is_happy_enabled && check_happy_secret
+
 # 2) Namespace (idempotent).
 echo "Ensuring namespace ${NAMESPACE}..."
 kubectl --kubeconfig "${KUBE_CONFIG}" create namespace "${NAMESPACE}" \

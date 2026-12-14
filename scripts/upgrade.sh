@@ -21,11 +21,20 @@ kubectl --kubeconfig "${KUBE_CONFIG}" create secret generic openclaw-secrets \
 # Basic-auth Secret behind the remote-browser Ingress (overlay/ingress-vnc.yaml).
 apply_vnc_auth_secret
 
+if is_happy_enabled; then
+  check_happy_secret
+fi
+
 OVERLAY_DIR="$(prepare_overlay)"
 CFG_TMP=""
 trap 'rm -rf "${OVERLAY_DIR}"; [[ -n "${CFG_TMP}" ]] && rm -f "${CFG_TMP}" "${CFG_TMP}.diff"' EXIT
 echo "Re-applying kustomize overlay (image ${OPENCLAW_IMAGE})..."
 kubectl --kubeconfig "${KUBE_CONFIG}" apply -k "${OVERLAY_DIR}" -n "${NAMESPACE}" "${ARGS[@]}"
+
+if ! is_happy_enabled; then
+  kubectl --kubeconfig "${KUBE_CONFIG}" -n "${NAMESPACE}" delete \
+    configmap "${HAPPY_CONFIGMAP}" --ignore-not-found >/dev/null
+fi
 
 echo "Restarting deployment/${DEPLOYMENT}..."
 kubectl --kubeconfig "${KUBE_CONFIG}" -n "${NAMESPACE}" rollout restart "deployment/${DEPLOYMENT}" 2>/dev/null || true

@@ -1,0 +1,7 @@
+# Optional Happy Agent integration package.
+# Included automatically by scripts/setenv.sh (prepare_overlay) ONLY when
+# HAPPY_ENABLED=true in configs/k8s/deploy.env (or --happy).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - happy-publish-cm.yaml

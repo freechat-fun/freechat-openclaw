@@ -16,8 +16,11 @@ configs/k8s/
 │   ├── deployment-patch.yaml   # image, voice port, envFrom, claimName, init
 │   ├── service-patch.yaml      # voice:3334 port
 │   ├── pvc.yaml                # standalone PVC `freechat-openclaw` (applied by install.sh if missing)
-│   ├── happy-publish-cm.yaml   # `happy-publish` CLI + workspace Skill (for Happy Artifact delivery)
 │   └── openclaw-config-cm.yaml # TRACKED ConfigMap patch placeholder (`openclaw.json: "{}"`; non-sensitive)
+├── happy/                      # OPTIONAL Happy Agent integration (disabled by default; enable via HAPPY_ENABLED=true)
+│   ├── kustomization.yaml
+│   ├── happy-publish-cm.yaml   # `happy-publish` CLI + workspace Skill
+│   └── init-patch.yaml         # inserts `init-happy-publish` after `init-config`
 ├── openclaw.json               # REAL runtime config, plain JSON (gitignored)
 ├── workspace-<agent-id>/       # per-agent workspace seeds, e.g. persona files (gitignored)
 ├── deploy.env                  # non-secret params + image tags (gitignored)
@@ -186,7 +189,7 @@ scripts/pod-cp.sh -d <a> <b>       # download file from gateway
 ```
 
 Common flags for all scripts: `--kubeconfig <path>`, `-n|--namespace <ns>`, `-p|--project <name>`
-(Deployment name, default `openclaw`), `-v|--verbose`.
+(Deployment name, default `openclaw`), `--happy` / `--no-happy` (override `HAPPY_ENABLED`), `-v|--verbose`.
 
 ## Remote browser access (noVNC)
 
@@ -239,14 +242,19 @@ Operational notes:
 
 ## Notes for operators
 
-- **Sending files to Happy Desktop / Mobile (`happy-publish`)**: OpenClaw's ACP bridge only forwards
+- **Optional Happy Agent integration (`HAPPY_ENABLED`, disabled by default)**: OpenClaw runs
+  completely standalone without any Happy resources, env vars, or skills unless explicitly enabled.
+  When connecting to an in-cluster `freechat-happy` node, OpenClaw's ACP bridge only forwards
   text/thinking chunks and rejects per-session MCP servers, so `message(action="send", media=...)`
-  cannot deliver attachments back to Happy clients. To solve this, `overlay/happy-publish-cm.yaml`
-  seeds `/home/node/.openclaw/workspace/bin/happy-publish` (in `$PATH`) and the
-  `workspace/skills/happy-publish/SKILL.md` skill on every pod start. When `HAPPY_API_TOKEN` is set
-  in `secrets.env`, OpenClaw publishes generated files over the cluster-internal
-  `http://freechat-happy:24780` Artifact API proxy and returns clickable
-  `[<title>](happy://artifacts/<id>)` cards.
+  cannot deliver attachments back to Happy clients. To enable Artifact file delivery:
+  1. Set `HAPPY_ENABLED=true` (and optionally override `HAPPY_API_URL=http://freechat-happy:24780`)
+     in `configs/k8s/deploy.env` (or pass `--happy` on the command line).
+  2. Set `HAPPY_API_TOKEN` in `configs/k8s/secrets.env` to match your `freechat-happy` token.
+  3. Run `scripts/install.sh` or `scripts/upgrade.sh` — `configs/k8s/happy/` is attached automatically,
+     seeding `/home/node/.openclaw/workspace/bin/happy-publish` (in `$PATH`) and
+     `workspace/skills/happy-publish/SKILL.md` so OpenClaw publishes files as clickable
+     `[<title>](happy://artifacts/<id>)` cards. Setting `HAPPY_ENABLED=false` and re-running
+     `scripts/upgrade.sh` removes `ConfigMap/freechat-happy-publish` and reverts to standalone mode.
 - The gateway Control UI (18789) is **not** exposed publicly; use `scripts/pod-connect.sh` or
   `kubectl port-forward svc/freechat-openclaw 18789:18789`. Only `https://<INGRESS_HOST>/voice/webhook`
   is public (for the voice-call plugin).

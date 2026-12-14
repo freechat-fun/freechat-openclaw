@@ -1,15 +1,17 @@
-# ConfigMap delivering the `happy-publish` CLI and OpenClaw workspace Skill.
+# Optional ConfigMap delivering the `happy-publish` CLI and OpenClaw workspace
+# Skill. Included ONLY when HAPPY_ENABLED=true in configs/k8s/deploy.env
+# (disabled by default so standalone OpenClaw requires no Happy dependency).
 #
-# Seeded on every pod start by `init-happy-publish` (overlay/deployment-patch.yaml) into:
+# Seeded on every pod start by `init-happy-publish` (configs/k8s/happy/init-patch.yaml) into:
 #   - /home/node/.openclaw/workspace/bin/happy-publish          (already in gateway $PATH)
 #   - /home/node/.openclaw/workspace/skills/happy-publish/SKILL.md
 #
 # Non-sensitive: authentication uses HAPPY_API_TOKEN from Secret/openclaw-secrets
-# (via envFrom) and HAPPY_API_URL=http://freechat-happy:24780 (cluster-internal ClusterIP).
+# (via envFrom) and HAPPY_API_URL from deploy.env (default http://freechat-happy:24780).
 apiVersion: v1
 kind: ConfigMap
 metadata:
-  name: happy-publish
+  name: freechat-happy-publish
   labels:
     app: openclaw
 data:
