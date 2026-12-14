@@ -16,6 +16,7 @@ configs/k8s/
 │   ├── deployment-patch.yaml   # image, voice port, envFrom, claimName, init
 │   ├── service-patch.yaml      # voice:3334 port
 │   ├── pvc.yaml                # standalone PVC `freechat-openclaw` (applied by install.sh if missing)
+│   ├── happy-publish-cm.yaml   # `happy-publish` CLI + workspace Skill (for Happy Artifact delivery)
 │   └── openclaw-config-cm.yaml # TRACKED ConfigMap patch placeholder (`openclaw.json: "{}"`; non-sensitive)
 ├── openclaw.json               # REAL runtime config, plain JSON (gitignored)
 ├── workspace-<agent-id>/       # per-agent workspace seeds, e.g. persona files (gitignored)
@@ -135,6 +136,7 @@ ConfigMap as keys named `<agent-id>.<filename>`, and the `init-config` container
    | `VNC_PASSWORD` | `x11vnc` in the chromium sidecar | VNC server auth |
    | `VNC_AUTH_USER` | `apply_vnc_auth_secret` (setenv.sh) | ingress basic auth |
    | `VNC_AUTH_PASSWORD` | `apply_vnc_auth_secret` (setenv.sh) | ingress basic auth |
+   | `HAPPY_API_TOKEN` | `happy-publish` CLI (optional, for Happy Artifact delivery) | Bearer auth to `freechat-happy:24780` |
 
 4. Put the real `openclaw.json` at `configs/k8s/openclaw.json` (plain JSON; `${ENV}`
    substitution from the Secret is supported). The tracked
@@ -237,6 +239,14 @@ Operational notes:
 
 ## Notes for operators
 
+- **Sending files to Happy Desktop / Mobile (`happy-publish`)**: OpenClaw's ACP bridge only forwards
+  text/thinking chunks and rejects per-session MCP servers, so `message(action="send", media=...)`
+  cannot deliver attachments back to Happy clients. To solve this, `overlay/happy-publish-cm.yaml`
+  seeds `/home/node/.openclaw/workspace/bin/happy-publish` (in `$PATH`) and the
+  `workspace/skills/happy-publish/SKILL.md` skill on every pod start. When `HAPPY_API_TOKEN` is set
+  in `secrets.env`, OpenClaw publishes generated files over the cluster-internal
+  `http://freechat-happy:24780` Artifact API proxy and returns clickable
+  `[<title>](happy://artifacts/<id>)` cards.
 - The gateway Control UI (18789) is **not** exposed publicly; use `scripts/pod-connect.sh` or
   `kubectl port-forward svc/freechat-openclaw 18789:18789`. Only `https://<INGRESS_HOST>/voice/webhook`
   is public (for the voice-call plugin).

@@ -14,6 +14,7 @@ kubectl --kubeconfig "${KUBE_CONFIG}" -n "${NAMESPACE}" delete \
   deployment "${DEPLOYMENT}" \
   service "${DEPLOYMENT}" \
   configmap "${CONFIGMAP}" \
+  configmap freechat-happy-publish \
   ingress "${DEPLOYMENT}" \
   secret openclaw-secrets \
   --ignore-not-found "${ARGS[@]}"

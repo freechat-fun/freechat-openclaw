@@ -40,10 +40,15 @@ kind: Kustomization
 namePrefix: freechat-
 resources:
   - ../base
+  - happy-publish-cm.yaml
   - ingress.yaml
   - ingress-vnc.yaml
   - ingress-vnc-ws.yaml
 patches:
   - path: openclaw-config-cm.yaml
   - path: deployment-patch.yaml
+  - path: happy-publish-init-patch.yaml
+    target:
+      kind: Deployment
+      name: openclaw
   - path: service-patch.yaml

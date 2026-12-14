@@ -1,0 +1,42 @@
+# JSON 6902 patch: inserts `init-happy-publish` right after `init-config`
+# (index 2, after fix-filesystem-permissions and init-config, before
+# migrate-config and chromium) so PVC ownership and workspace/ are already
+# established before seeding happy-publish and its skill.
+- op: add
+  path: /spec/template/spec/initContainers/2
+  value:
+    name: init-happy-publish
+    image: busybox:1.37
+    imagePullPolicy: IfNotPresent
+    command:
+      - sh
+      - -c
+      - |
+        set -e
+        mkdir -p /home/node/.openclaw/workspace/bin /home/node/.openclaw/workspace/skills/happy-publish
+        cp /config-happy/happy-publish /home/node/.openclaw/workspace/bin/happy-publish
+        chmod 0755 /home/node/.openclaw/workspace/bin/happy-publish
+        cp /config-happy/SKILL.md /home/node/.openclaw/workspace/skills/happy-publish/SKILL.md
+        chmod 0644 /home/node/.openclaw/workspace/skills/happy-publish/SKILL.md
+    securityContext:
+      runAsNonRoot: true
+      runAsUser: 1000
+      runAsGroup: 1000
+      allowPrivilegeEscalation: false
+      readOnlyRootFilesystem: true
+      capabilities:
+        drop:
+          - ALL
+    resources:
+      requests:
+        memory: 32Mi
+        cpu: 50m
+      limits:
+        memory: 64Mi
+        cpu: 100m
+    volumeMounts:
+      - name: openclaw-home
+        mountPath: /home/node/.openclaw
+      - name: happy-publish-config
+        mountPath: /config-happy
+        readOnly: true

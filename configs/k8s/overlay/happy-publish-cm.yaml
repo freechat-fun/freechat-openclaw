@@ -1,0 +1,482 @@
+# ConfigMap delivering the `happy-publish` CLI and OpenClaw workspace Skill.
+#
+# Seeded on every pod start by `init-happy-publish` (overlay/deployment-patch.yaml) into:
+#   - /home/node/.openclaw/workspace/bin/happy-publish          (already in gateway $PATH)
+#   - /home/node/.openclaw/workspace/skills/happy-publish/SKILL.md
+#
+# Non-sensitive: authentication uses HAPPY_API_TOKEN from Secret/openclaw-secrets
+# (via envFrom) and HAPPY_API_URL=http://freechat-happy:24780 (cluster-internal ClusterIP).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: happy-publish
+  labels:
+    app: openclaw
+data:
+  happy-publish: |
+    #!/usr/bin/env node
+    /**
+     * Publish one or more local files to Happy Agent as an Artifact and print a
+     * clickable `[title](happy://artifacts/<id>)` link for Happy Desktop / Mobile.
+     *
+     * Transport resolution (in order):
+     *   1. HAPPY_API_URL (e.g. http://freechat-happy:24780) + HAPPY_API_TOKEN
+     *   2. Unix domain socket: HAPPY_SOCKET -> /run/happy-home/.happy/agent/server.sock
+     *      -> ~/.happy/agent/server.sock, token from HAPPY_API_TOKEN or sibling `token` file
+     *
+     * Usage:
+     *   happy-publish <file1> [file2 ...] [--title "<title>"] [--summary "<summary>"] [--type <type>] [--json]
+     *   happy-publish --delete <artifactId> --version <version>
+     */
+
+    "use strict";
+
+    const fs = require("node:fs");
+    const http = require("node:http");
+    const https = require("node:https");
+    const os = require("node:os");
+    const path = require("node:path");
+
+    const IMAGE_EXTS = new Set([".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif", ".svg"]);
+    const VIDEO_EXTS = new Set([".mp4", ".m4v", ".webm", ".mov", ".ogv"]);
+    const DOC_EXTS = new Set([
+      ".pdf", ".txt", ".csv", ".doc", ".docx", ".xls", ".xlsx",
+      ".ppt", ".pptx", ".odt", ".ods", ".odp", ".rtf", ".epub",
+    ]);
+    const MD_EXTS = new Set([".md", ".markdown"]);
+    const HTML_EXTS = new Set([".html", ".htm"]);
+
+    const MIB = 1024 * 1024;
+    const LIMITS = {
+      image: 32 * MIB,
+      image_series_each: 32 * MIB,
+      video: 256 * MIB,
+      document: 64 * MIB,
+      markdown_entry: 4 * MIB,
+      html_entry: 16 * MIB,
+      total: 256 * MIB,
+    };
+
+    function usage(exitCode = 0) {
+      const msg = [
+        "Usage:",
+        "  happy-publish <file1> [file2 ...] [--title <title>] [--summary <summary>] [--type <type>] [--json]",
+        "  happy-publish --delete <artifactId> --version <version> [--json]",
+      ].join("\n");
+      process.stderr.write(msg + "\n");
+      process.exit(exitCode);
+    }
+
+    function parseArgs(argv) {
+      const opts = {
+        files: [],
+        title: null,
+        summary: null,
+        type: null,
+        json: false,
+        deleteId: null,
+        version: null,
+      };
+      for (let i = 0; i < argv.length; i++) {
+        const a = argv[i];
+        if (a === "-h" || a === "--help") usage(0);
+        else if (a === "--title" || a === "-t") opts.title = argv[++i];
+        else if (a === "--summary" || a === "-s") opts.summary = argv[++i];
+        else if (a === "--type") opts.type = argv[++i];
+        else if (a === "--json") opts.json = true;
+        else if (a === "--delete") opts.deleteId = argv[++i];
+        else if (a === "--version") opts.version = argv[++i];
+        else if (a === "--") {
+          opts.files.push(...argv.slice(i + 1));
+          break;
+        } else if (a.startsWith("-")) {
+          die(`Unknown flag: ${a}`);
+        } else {
+          opts.files.push(a);
+        }
+      }
+      return opts;
+    }
+
+    function die(msg) {
+      process.stderr.write(`happy-publish: ERROR: ${msg}\n`);
+      process.exit(1);
+    }
+
+    function resolveTransport() {
+      const envUrl = (process.env.HAPPY_API_URL || "").trim();
+      const envToken = (process.env.HAPPY_API_TOKEN || "").trim();
+
+      if (envUrl) {
+        if (!envToken) {
+          die("HAPPY_API_URL is set, but HAPPY_API_TOKEN is missing.");
+        }
+        let parsed;
+        try {
+          parsed = new URL(envUrl);
+        } catch {
+          die(`Invalid HAPPY_API_URL: ${envUrl}`);
+        }
+        return {
+          mode: "http",
+          protocol: parsed.protocol,
+          hostname: parsed.hostname,
+          port: parsed.port || (parsed.protocol === "https:" ? 443 : 80),
+          basePath: parsed.pathname.replace(/\/+$/, ""),
+          token: envToken,
+        };
+      }
+
+      const candidates = [
+        process.env.HAPPY_SOCKET,
+        "/run/happy-home/.happy/agent/server.sock",
+        path.join(os.homedir(), ".happy", "agent", "server.sock"),
+      ].filter(Boolean);
+
+      for (const sock of candidates) {
+        if (fs.existsSync(sock)) {
+          let token = envToken;
+          if (!token) {
+            const tokenFile = path.join(path.dirname(sock), "token");
+            try {
+              token = fs.readFileSync(tokenFile, "utf8").trim();
+            } catch {
+              // handled below
+            }
+          }
+          if (!token) {
+            die(`Found socket ${sock} but neither HAPPY_API_TOKEN nor sibling token file is readable.`);
+          }
+          return { mode: "socket", socketPath: sock, token };
+        }
+      }
+
+      die(
+        "No Happy Agent transport found. Set HAPPY_API_URL + HAPPY_API_TOKEN, " +
+          "or mount server.sock (HAPPY_SOCKET).",
+      );
+    }
+
+    function requestRaw(transport, method, apiPath, headers, bodyOrStream) {
+      return new Promise((resolve, reject) => {
+        const reqHeaders = {
+          Authorization: `Bearer ${transport.token}`,
+          ...headers,
+        };
+
+        let req;
+        if (transport.mode === "http") {
+          const mod = transport.protocol === "https:" ? https : http;
+          req = mod.request(
+            {
+              hostname: transport.hostname,
+              port: transport.port,
+              path: `${transport.basePath}${apiPath}`,
+              method,
+              headers: reqHeaders,
+            },
+            handleResponse,
+          );
+        } else {
+          req = http.request(
+            {
+              socketPath: transport.socketPath,
+              path: apiPath,
+              method,
+              headers: reqHeaders,
+            },
+            handleResponse,
+          );
+        }
+
+        function handleResponse(res) {
+          const chunks = [];
+          res.on("data", (c) => chunks.push(c));
+          res.on("end", () => {
+            const raw = Buffer.concat(chunks).toString("utf8");
+            let json = null;
+            try {
+              json = raw ? JSON.parse(raw) : null;
+            } catch {
+              // non-JSON response
+            }
+            resolve({ status: res.statusCode || 0, raw, json });
+          });
+        }
+
+        req.on("error", reject);
+
+        if (bodyOrStream && typeof bodyOrStream.pipe === "function") {
+          bodyOrStream.on("error", (err) => {
+            req.destroy(err);
+            reject(err);
+          });
+          bodyOrStream.pipe(req);
+        } else {
+          if (bodyOrStream !== undefined && bodyOrStream !== null) {
+            req.write(bodyOrStream);
+          }
+          req.end();
+        }
+      });
+    }
+
+    async function uploadFile(transport, filePath, size) {
+      const stream = fs.createReadStream(filePath);
+      const res = await requestRaw(
+        transport,
+        "POST",
+        "/v0/artifact-uploads",
+        {
+          "Content-Type": "application/octet-stream",
+          "Content-Length": String(size),
+        },
+        stream,
+      );
+      if (res.status < 200 || res.status >= 300 || !res.json?.upload?.id) {
+        die(`Upload failed for ${filePath} (HTTP ${res.status}): ${res.raw}`);
+      }
+      return res.json.upload.id;
+    }
+
+    function sanitizeFilename(name) {
+      // Strip path separators & control characters; keep UTF-8 (including Chinese) and common punctuation.
+      let clean = path.basename(name).replace(/[\u0000-\u001f\u007f/\\]/g, "_").trim();
+      if (!clean || clean === "." || clean === "..") clean = "file";
+      return clean;
+    }
+
+    function dedupeNames(names) {
+      const seen = new Map();
+      return names.map((name) => {
+        const key = name.toLowerCase();
+        const count = seen.get(key) || 0;
+        seen.set(key, count + 1);
+        if (count === 0) return name;
+        const ext = path.extname(name);
+        const stem = ext ? name.slice(0, -ext.length) : name;
+        return `${stem}-${count + 1}${ext}`;
+      });
+    }
+
+    function formatBytes(bytes) {
+      if (bytes < 1024) return `${bytes} B`;
+      if (bytes < MIB) return `${(bytes / 1024).toFixed(1)} KiB`;
+      return `${(bytes / MIB).toFixed(2)} MiB`;
+    }
+
+    function escapeMdCell(text) {
+      return text.replace(/\|/g, "\\|").replace(/\r?\n/g, " ");
+    }
+
+    function inferType(entries, overrideType) {
+      if (overrideType) return overrideType;
+      if (entries.length === 1) {
+        const ext = entries[0].ext;
+        if (MD_EXTS.has(ext)) return "markdown";
+        if (HTML_EXTS.has(ext)) return "html";
+        if (IMAGE_EXTS.has(ext)) return "image";
+        if (VIDEO_EXTS.has(ext)) return "video";
+        if (DOC_EXTS.has(ext)) return "document";
+        return "markdown";
+      }
+      if (entries.length >= 2 && entries.length <= 64 && entries.every((e) => IMAGE_EXTS.has(e.ext))) {
+        return "image_series";
+      }
+      return "markdown";
+    }
+
+    async function deleteArtifact(transport, opts) {
+      if (!opts.version) {
+        die("--delete requires --version <version> (for If-Match header).");
+      }
+      const payload = JSON.stringify({});
+      const res = await requestRaw(
+        transport,
+        "POST",
+        `/v0/artifacts/${encodeURIComponent(opts.deleteId)}/delete`,
+        {
+          "Content-Type": "application/json",
+          "Content-Length": String(Buffer.byteLength(payload)),
+          "If-Match": String(opts.version),
+        },
+        payload,
+      );
+      if (res.status < 200 || res.status >= 300) {
+        die(`Delete failed for ${opts.deleteId} (HTTP ${res.status}): ${res.raw}`);
+      }
+      if (opts.json) {
+        process.stdout.write(JSON.stringify(res.json, null, 2) + "\n");
+      } else {
+        process.stdout.write(`Deleted artifact ${opts.deleteId} (status=${res.json?.artifact?.status || "deleted"})\n`);
+      }
+    }
+
+    async function main() {
+      const opts = parseArgs(process.argv.slice(2));
+      const transport = resolveTransport();
+
+      if (opts.deleteId) {
+        await deleteArtifact(transport, opts);
+        return;
+      }
+
+      if (opts.files.length === 0) {
+        usage(1);
+      }
+      if (opts.files.length > 255) {
+        die("Too many files (max 255).");
+      }
+
+      const entries = opts.files.map((rawPath) => {
+        const abs = path.resolve(rawPath);
+        let st;
+        try {
+          st = fs.statSync(abs);
+        } catch (err) {
+          die(`Cannot read ${rawPath}: ${err.message}`);
+        }
+        if (!st.isFile()) die(`Not a regular file: ${rawPath}`);
+        if (st.size <= 0) die(`Empty file is not allowed by Happy Artifacts API: ${rawPath}`);
+        const base = sanitizeFilename(abs);
+        return {
+          abs,
+          base,
+          ext: path.extname(base).toLowerCase(),
+          size: st.size,
+        };
+      });
+
+      const totalBytes = entries.reduce((sum, e) => sum + e.size, 0);
+      if (totalBytes > LIMITS.total) {
+        die(`Total size ${formatBytes(totalBytes)} exceeds 256 MiB limit.`);
+      }
+
+      const type = inferType(entries, opts.type);
+      const title =
+        (opts.title && opts.title.trim()) ||
+        (entries.length === 1 ? entries[0].base : `${entries[0].base} (+${entries.length - 1} files)`);
+
+      let artifactFiles = [];
+
+      if (type === "markdown" && entries.length === 1 && MD_EXTS.has(entries[0].ext)) {
+        if (entries[0].size > LIMITS.markdown_entry) {
+          die(`Markdown entry exceeds 4 MiB limit (${formatBytes(entries[0].size)}).`);
+        }
+        const text = fs.readFileSync(entries[0].abs, "utf8");
+        artifactFiles.push({ path: "index.md", text });
+      } else if (type === "html" && entries.length === 1 && HTML_EXTS.has(entries[0].ext)) {
+        if (entries[0].size > LIMITS.html_entry) {
+          die(`HTML entry exceeds 16 MiB limit (${formatBytes(entries[0].size)}).`);
+        }
+        const text = fs.readFileSync(entries[0].abs, "utf8");
+        artifactFiles.push({ path: "index.html", text });
+      } else if (type === "image") {
+        if (entries.length !== 1) die("type=image requires exactly 1 file.");
+        if (entries[0].size > LIMITS.image) die(`Image exceeds 32 MiB limit (${formatBytes(entries[0].size)}).`);
+        const uploadId = await uploadFile(transport, entries[0].abs, entries[0].size);
+        artifactFiles.push({ path: entries[0].base, uploadId });
+      } else if (type === "image_series") {
+        const names = dedupeNames(entries.map((e) => e.base));
+        for (let i = 0; i < entries.length; i++) {
+          if (entries[i].size > LIMITS.image_series_each) {
+            die(`Image ${entries[i].base} exceeds 32 MiB limit.`);
+          }
+          const prefix = String(i + 1).padStart(2, "0");
+          const uploadId = await uploadFile(transport, entries[i].abs, entries[i].size);
+          artifactFiles.push({ path: `${prefix}-${names[i]}`, uploadId });
+        }
+      } else if (type === "video") {
+        if (entries.length !== 1) die("type=video requires exactly 1 file.");
+        if (entries[0].size > LIMITS.video) die(`Video exceeds 256 MiB limit (${formatBytes(entries[0].size)}).`);
+        const uploadId = await uploadFile(transport, entries[0].abs, entries[0].size);
+        artifactFiles.push({ path: entries[0].base, uploadId });
+      } else if (type === "document") {
+        if (entries.length !== 1) die("type=document requires exactly 1 file.");
+        if (entries[0].size > LIMITS.document) die(`Document exceeds 64 MiB limit (${formatBytes(entries[0].size)}).`);
+        const uploadId = await uploadFile(transport, entries[0].abs, entries[0].size);
+        artifactFiles.push({ path: entries[0].base, uploadId });
+      } else if (type === "markdown") {
+        // Multi-file bundle or generic file extension: upload under files/ + generate index.md
+        const names = dedupeNames(entries.map((e) => e.base));
+        const rows = [];
+        for (let i = 0; i < entries.length; i++) {
+          const relPath = `files/${names[i]}`;
+          const uploadId = await uploadFile(transport, entries[i].abs, entries[i].size);
+          artifactFiles.push({ path: relPath, uploadId });
+          const encodedHref = `files/${encodeURIComponent(names[i])}`;
+          rows.push(`| ${i + 1} | [${escapeMdCell(names[i])}](${encodedHref}) | ${formatBytes(entries[i].size)} |`);
+        }
+        const mdLines = [`# ${title}`, ""];
+        if (opts.summary) {
+          mdLines.push(opts.summary, "");
+        }
+        mdLines.push("| # | File | Size |", "| --- | --- | ---: |", ...rows, "");
+        artifactFiles.unshift({ path: "index.md", text: mdLines.join("\n") });
+      } else {
+        die(`Unsupported artifact type: ${type}`);
+      }
+
+      const bodyObj = {
+        type,
+        title,
+        files: artifactFiles,
+      };
+      if (opts.summary) {
+        bodyObj.summary = opts.summary;
+      }
+
+      const bodyStr = JSON.stringify(bodyObj);
+      const res = await requestRaw(
+        transport,
+        "POST",
+        "/v0/artifacts",
+        {
+          "Content-Type": "application/json",
+          "Content-Length": String(Buffer.byteLength(bodyStr)),
+        },
+        bodyStr,
+      );
+
+      if (res.status < 200 || res.status >= 300 || !res.json?.artifact?.id) {
+        die(`Artifact creation failed (HTTP ${res.status}): ${res.raw}`);
+      }
+
+      const art = res.json.artifact;
+      const link = `[${art.title || title}](happy://artifacts/${art.id})`;
+      if (opts.json) {
+        process.stdout.write(JSON.stringify({ artifact: art, link }, null, 2) + "\n");
+      } else {
+        process.stdout.write(
+          `Artifact: ${art.id} (type=${art.type}, version=${art.version ?? art.latestVersion ?? "1.0"})\n`,
+        );
+        process.stdout.write(`Link: ${link}\n`);
+      }
+    }
+
+    main().catch((err) => {
+      die(err && err.stack ? err.stack : String(err));
+    });
+  SKILL.md: |
+    ---
+    name: happy-publish
+    description: Send, deliver, share, or export files (documents, txt, pdf, images, videos, archives, reports, code, multi-file bundles) to the user via `happy-publish`. MUST use this skill whenever the user asks to send/give/share a file in Happy, ACP (`acp-bridge`), `internal-ui`, or `webchat` sessions (any session without an external messaging channel like Telegram/Discord/Slack/email), because `message(action="send", media=...)` silently drops attachments there.
+    ---
+
+    # Deliver Files to Happy Clients (`happy-publish`)
+
+    When the current conversation is not on an external messaging channel such as Telegram, Discord, Slack, or email (for example Happy Desktop / Happy Mobile, `acp-bridge`, `internal-ui`, `webchat`, or a direct session with no external channel), **never** call `message(action="send", media=...)` or output `MEDIA:<path>` — OpenClaw's ACP bridge silently drops media attachments, so the user receives plain text with no file.
+
+    Whenever you need to send or deliver any local file to the user, follow these steps:
+
+    1. Run `happy-publish` via `exec` (it is already in `$PATH`):
+       ```bash
+       happy-publish <abs-path-1> [abs-path-2 ...] --title "<clear title>" [--summary "<optional short description>"]
+       ```
+       - Single files are mapped automatically by extension (`.md` -> `markdown`, `.html` -> `html`, images -> `image`, videos -> `video`, `.pdf/.txt/.csv/.docx/.xlsx/.pptx` etc. -> `document`).
+       - Multiple images (2–64) are published automatically as an `image_series` gallery.
+       - Multiple non-image files or other extensions (such as `.zip`, `.json`, `.py`) are bundled into a `markdown` artifact with an `index.md` download table.
+    2. Paste the `Link:` printed by the command (`[<title>](happy://artifacts/<id>)`) **verbatim** into your visible reply:
+       - **Do not** wrap the link in backticks or a code block (clients will not render it as an Artifact card).
+       - **Do not** repeat the title next to the link (clients render the live Artifact title and preview/download card directly).
+    3. Only fall back to `message(action="send", media=...)` when the conversation is explicitly on an external channel like Telegram, or when the user explicitly asks to deliver to an external channel.
