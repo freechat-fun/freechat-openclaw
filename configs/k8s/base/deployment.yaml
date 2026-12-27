@@ -189,7 +189,7 @@ spec:
         # NOTE: sync-base.sh overwrites this file with the upstream copy --
         # re-apply this block after syncing (the script prints a warning).
         - name: chromium
-          image: selenium/standalone-chrome:158.0
+          image: selenium/standalone-chrome:latest
           imagePullPolicy: IfNotPresent
           restartPolicy: Always
           # HEADED Google Chrome stable on a virtual display. OpenClaw attaches
